@@ -3,7 +3,7 @@ import { Node, mergeAttributes } from '@tiptap/core'
 import { NodeViewWrapper, ReactNodeViewRenderer, type NodeViewProps } from '@tiptap/react'
 import { Plugin } from '@tiptap/pm/state'
 import { useI18n } from '../i18n'
-import { videoSource } from './video'
+import { LectureVideoPlayer, UploadedLectureVideo } from './LectureVideoPlayer'
 
 export type ImageStorage = {
   uploads: Map<string, { media: number; src: string } | null>
@@ -53,7 +53,7 @@ export const LectureImage = Node.create<Record<string, never>, ImageStorage>({
   },
 })
 
-// Images must remain top-level so each keeps its own media reference in the API.
+// Uploaded media stays top-level so each file keeps its own reference in the API.
 export const LectureRoot = Node.create({ name: 'doc', topNode: true, content: '(block | lectureMedia)+' })
 
 export const Callout = Node.create({
@@ -74,10 +74,9 @@ export const Callout = Node.create({
 
 function VideoView({ node, selected }: NodeViewProps) {
   const { t } = useI18n()
-  const source = videoSource(String(node.attrs.src ?? ''))
   return <NodeViewWrapper className={`lecture-video ${selected ? 'is-selected' : ''}`} contentEditable={false}>
     <div className="lecture-video-editor-label">{t('Видео')} · {node.attrs.src}</div>
-    {source?.kind === 'file' ? <video src={source.src} controls preload="metadata"/> : source ? <iframe src={source.src} title={t('Видео лекции')} loading="lazy" allowFullScreen referrerPolicy="strict-origin-when-cross-origin"/> : <p>{t('Некорректная ссылка на видео')}</p>}
+    <LectureVideoPlayer link={String(node.attrs.src ?? '')} showInvalid/>
   </NodeViewWrapper>
 }
 
@@ -87,4 +86,19 @@ export const LectureVideo = Node.create({
   parseHTML: () => [{ tag: 'div[data-lecture-video]' }],
   renderHTML: ({ HTMLAttributes }) => ['div', mergeAttributes(HTMLAttributes, { 'data-lecture-video': '' })],
   addNodeView: () => ReactNodeViewRenderer(VideoView),
+})
+
+export const LectureUploadedVideo = Node.create({
+  name: 'lectureUploadedVideo', group: 'lectureMedia', atom: true, draggable: true,
+  addAttributes: () => ({
+    media: { default: null, parseHTML: element => Number(element.getAttribute('media')) || null },
+    title: { default: '' },
+  }),
+  parseHTML: () => [{ tag: 'div[data-lecture-uploaded-video]' }],
+  renderHTML: ({ HTMLAttributes }) => ['div', mergeAttributes(HTMLAttributes, { 'data-lecture-uploaded-video': '' })],
+  addNodeView: () => ReactNodeViewRenderer(({ node, selected }: NodeViewProps) => (
+    <NodeViewWrapper className={selected ? 'lecture-uploaded-video is-selected' : 'lecture-uploaded-video'} contentEditable={false}>
+      <UploadedLectureVideo media={node.attrs.media} title={node.attrs.title}/>
+    </NodeViewWrapper>
+  )),
 })

@@ -8,7 +8,7 @@ export type Course = { id: number; short_id: string; learning_track: number | nu
 export type Module = { id: number; short_id: string; course: number; title: string; description: string; position: number; is_published: boolean; adaptive_threshold?: number; is_locked?: boolean }
 export type Lesson = { id: number; short_id: string; learning_item_short_id?: string | null; module: number; title: string; description: string; position: number; status: 'DRAFT' | 'PUBLISHED'; is_locked?: boolean }
 export type LearningItem = { id: number; short_id: string; module: number; module_short_id?: string; module_title?: string; module_position?: number; course_id?: number; course_short_id?: string; course_title?: string; type: 'LECTURE' | 'TEST' | 'PRACTICE'; title: string; description: string; position: number; status: 'DRAFT' | 'PUBLISHED'; lesson: number | null; lesson_short_id: string | null; test: number | null; practice: number | null; practice_version?: number | null; is_locked?: boolean; competencies?: string[] }
-export type Block = { id?: number; type: 'TEXT' | 'IMAGE'; position: number; content: string; media: number | null; media_url?: string | null; config: Record<string, unknown> }
+export type Block = { id?: number; type: 'TEXT' | 'IMAGE' | 'VIDEO'; position: number; content: string; media: number | null; media_url?: string | null; config: Record<string, unknown> }
 export type LessonAttachment = { media: number; name: string; size: number; url: string }
 export type Option = { id?: number; text: string; position: number; is_correct?: boolean }
 export type Question = { id?: number; text: string; position: number; points: number; competency?: string; options: Option[] }
@@ -59,7 +59,7 @@ async function ensureCsrfToken(force = false) {
   await csrfRequest
 }
 
-export async function api<T>(path: string, method = 'GET', data?: unknown): Promise<T> {
+export async function api<T>(path: string, method = 'GET', data?: unknown, signal?: AbortSignal): Promise<T> {
   if (data instanceof FormData) for (const value of data.values()) if (value instanceof Blob) validateUploadSize(value)
   const unsafe = !['GET', 'HEAD', 'OPTIONS'].includes(method.toUpperCase())
   if (unsafe) await ensureCsrfToken()
@@ -68,7 +68,7 @@ export async function api<T>(path: string, method = 'GET', data?: unknown): Prom
   if (body && !(data instanceof FormData)) headers['Content-Type'] = 'application/json'
   for (let attempt = 0; attempt < 2; attempt++) {
     if (unsafe) headers['X-CSRFToken'] = decodeURIComponent(cookie('csrftoken'))
-    const res = await fetch('/api/v1/' + path.replace(/^\//, ''), { method, body, headers, credentials: 'include' })
+    const res = await fetch('/api/v1/' + path.replace(/^\//, ''), { method, body, headers, credentials: 'include', ...(signal && { signal }) })
     if (res.ok) return res.status === 204 ? undefined as T : res.json()
     const error = await responseError(res)
     const csrfFailed = error.status === 403 && (error.code === 'csrf_failed' || (error.code === 'permission_denied' && error.message.startsWith('CSRF Failed:')))

@@ -1,7 +1,7 @@
 import type { ReactNode } from 'react'
 import katex from 'katex'
 import 'katex/dist/katex.min.css'
-import { videoSource } from '../lecture/video'
+import { LectureVideoPlayer } from '../lecture/LectureVideoPlayer'
 import { safeTextColor } from '../lecture/colors'
 import '../lecture/lecture-document.css'
 
@@ -58,11 +58,7 @@ export function RichLessonContent({ value }: { value: string }) {
       case 'tableCell': return <td key={key} style={{ backgroundColor: safeTextColor(node.attrs?.backgroundColor) }} colSpan={Math.min(100, Math.max(1, Number(node.attrs?.colspan) || 1))} rowSpan={Math.min(100, Math.max(1, Number(node.attrs?.rowspan) || 1))}>{children}</td>
       case 'tableHeader': return <th key={key} style={{ backgroundColor: safeTextColor(node.attrs?.backgroundColor) }} colSpan={Math.min(100, Math.max(1, Number(node.attrs?.colspan) || 1))} rowSpan={Math.min(100, Math.max(1, Number(node.attrs?.rowspan) || 1))}>{children}</th>
       case 'callout': return <aside key={key} className="lecture-callout" data-tone={['important', 'tip'].includes(String(node.attrs?.tone)) ? String(node.attrs?.tone) : 'note'}>{children}</aside>
-      case 'lectureVideo': {
-        const source = videoSource(String(node.attrs?.src ?? ''))
-        if (!source) return null
-        return <div key={key} className="lecture-video">{source.kind === 'file' ? <video controls preload="metadata" src={source.src}/> : <iframe title="Video" src={source.src} loading="lazy" allowFullScreen referrerPolicy="strict-origin-when-cross-origin"/>}</div>
-      }
+      case 'lectureVideo': return <LectureVideoPlayer key={key} className="lecture-video" link={String(node.attrs?.src ?? '')}/>
       case 'inlineMath': case 'blockMath': {
         const html = katex.renderToString(String(node.attrs?.latex ?? ''), { displayMode: node.type === 'blockMath', throwOnError: false, trust: false, strict: 'ignore', maxExpand: 1000 })
         return node.type === 'blockMath' ? <div key={key} className="lecture-math-block" dangerouslySetInnerHTML={{ __html: html }}/> : <span key={key} className="lecture-math-inline" dangerouslySetInnerHTML={{ __html: html }}/>

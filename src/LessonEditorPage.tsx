@@ -9,6 +9,7 @@ import { RichLessonContent } from './components/RichLessonContent'
 import { LessonAttachments } from './components/LessonAttachments'
 import { EditorLayout, type SaveState } from './layouts/EditorLayout'
 import { LectureDocumentEditor } from './lecture/LectureDocumentEditor'
+import { UploadedLectureVideo } from './lecture/LectureVideoPlayer'
 import { useLeaveWarning } from './useLeaveWarning'
 import { useI18n } from './i18n'
 import './lesson-editor.css'
@@ -135,6 +136,7 @@ function LessonEditor({ id, backLabel }: { id: string; backLabel?: string }) {
 
 function BlockPreview({ block }: { block: Block }) {
   const { t } = useI18n()
+  if (block.type === 'VIDEO') return <UploadedLectureVideo media={block.media} title={block.content}/>
   if (block.type === 'IMAGE') return <figure className={`lecture-image ${block.config.width === 'reading' ? 'reading-width' : ''}`}><img src={block.media_url || `/api/v1/media/${block.media}/`} alt={String(block.config.alt || block.content || t('Изображение лекции'))}/>{block.content && <figcaption>{block.content}</figcaption>}</figure>
   let isDocument = false
   try { isDocument = JSON.parse(block.content)?.type === 'doc' } catch { /* Legacy Markdown. */ }

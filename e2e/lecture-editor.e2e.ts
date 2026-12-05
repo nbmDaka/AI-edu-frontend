@@ -19,6 +19,7 @@ async function openEditor(page: Page, settings: { slowSave?: boolean; failSave?:
     const request = route.request(), path = new URL(request.url()).pathname.replace('/api/v1/', '')
     const json = (value: unknown, status = 200) => route.fulfill({ status, json: value })
     if (path === 'auth/me/') return json({ id: student ? 2 : 1, email: student ? 'student@example.test' : 'admin@example.test', first_name: student ? 'Студент' : 'Автор', last_name: '', role: student ? 'STUDENT' : 'ADMIN', learning_track: null })
+    if (path === 'tutor/avatar/config/') return json({ enabled: false })
     if (path === 'csrf/') return route.fulfill({ json: {}, headers: { 'set-cookie': 'csrftoken=test; Path=/' } })
     if (path === 'lessons/lecture-1/') return json({ id: 1, short_id: 'lecture-1', title: draft.title, status: published ? 'PUBLISHED' : 'DRAFT', module: 1 })
     if (path === 'lessons/lecture-1/draft/') {
@@ -100,6 +101,51 @@ async function uploadLecture(page: Page) {
   await page.getByLabel('Файл лекции', { exact: true }).setInputFiles({ name: 'lecture.docx', mimeType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', buffer: Buffer.from('mock upload; real parser tested on backend') })
   await page.getByRole('button', { name: 'Распознать файл', exact: true }).click()
 }
+
+test('uploads a video in parts, retries a failed part, then publishes a lazy player', async ({ page }) => {
+  const state = await openEditor(page)
+  const parts: string[] = []
+  let attempts = 0
+  await page.route('**/api/v1/media/videos/uploads/**', async route => {
+    const request = route.request()
+    const pathname = new URL(request.url()).pathname
+    if (pathname.endsWith('/uploads/')) {
+      expect(request.postDataJSON()).toEqual({ name: 'lecture.mp4', size: 20 })
+      return route.fulfill({ status: 201, json: { id: 9, token: 'upload', part_size: 12 } })
+    }
+    if (request.method() === 'PUT') {
+      parts.push(pathname.split('/').at(-2)!)
+      if (++attempts === 1) return route.fulfill({ status: 503, json: { detail: 'Storage unavailable' } })
+      return route.fulfill({ status: 204 })
+    }
+    expect(request.postDataJSON()).toEqual({ token: 'upload' })
+    return route.fulfill({ json: { id: 9, name: 'lecture.mp4', url: '/api/v1/media/videos/9/' } })
+  })
+  const requestedVideo: string[] = []
+  await page.route('**/api/v1/media/videos/9/', route => {
+    requestedVideo.push(route.request().url())
+    return route.fulfill({ status: 500 })
+  })
+  await insertAtEnd(page, 'Видео')
+  const dialog = page.getByRole('dialog', { name: 'Видео' })
+  await dialog.getByLabel('Загрузить видео').setInputFiles({ name: 'lecture.mp4', mimeType: 'video/mp4', buffer: Buffer.alloc(20) })
+  await expect(dialog.getByRole('progressbar', { name: 'Загрузка видео' })).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Опубликовать', exact: true })).toBeDisabled()
+  await expect(dialog).toHaveCount(0)
+  expect(parts).toEqual(['1', '1', '2'])
+  await expect(page.locator('.lecture-document-content video')).toHaveAttribute('src', '/api/v1/media/videos/9/')
+  await page.getByRole('button', { name: 'Предпросмотр' }).click()
+  await expect(page.locator('.lesson-preview video')).toHaveAttribute('preload', 'none')
+  await page.getByRole('button', { name: 'Опубликовать', exact: true }).click()
+  await expect.poll(() => state.published).toBe(true)
+  await state.viewAsStudent()
+  const player = page.locator('.lesson-article video')
+  await expect(player).toHaveAttribute('src', '/api/v1/media/videos/9/')
+  await expect(player).toHaveAttribute('playsinline', '')
+  expect(requestedVideo).toEqual([])
+  expect(state.saves.at(-1)?.blocks.find(block => block.type === 'VIDEO')).toMatchObject({ media: 9, content: 'lecture.mp4' })
+  expect(state.errors).toEqual([])
+})
 
 test('import is reviewed before append, can be undone, then previewed and published', async ({ page }) => {
   const state = await openEditor(page)

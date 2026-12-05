@@ -1,3 +1,5 @@
+export const uploadedVideoUrl = (media: number) => `/api/v1/media/videos/${media}/`
+
 export function videoSource(value: string): { kind: 'embed' | 'file'; src: string } | null {
   try {
     const url = new URL(value)

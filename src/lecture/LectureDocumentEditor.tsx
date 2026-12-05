@@ -10,12 +10,13 @@ import TextAlign from '@tiptap/extension-text-align'
 import { Color, TextStyle } from '@tiptap/extension-text-style'
 import Highlight from '@tiptap/extension-highlight'
 import { ArrowDown, ArrowUp, Copy, GripVertical, Plus, Trash2, X } from 'lucide-react'
-import { api, type Block } from '../api'
+import { api, ApiError, type Block } from '../api'
 import { prepareImageForUpload } from '../utils/image'
 import { useI18n } from '../i18n'
 import { blocksToDocument, documentToBlocks } from './document'
 import { videoSource } from './video'
-import { Callout, LectureImage, LectureRoot, LectureVideo } from './nodes'
+import { Callout, LectureImage, LectureRoot, LectureUploadedVideo, LectureVideo } from './nodes'
+import { MAX_VIDEO_BYTES, uploadLectureVideo } from './uploadVideo'
 import { LectureRibbon } from './LectureRibbon'
 import { LectureImportDialog } from './LectureImportDialog'
 import { closeHistory } from '@tiptap/pm/history'
@@ -36,7 +37,7 @@ export function lectureExtensions(onMathClick?: (node: { attrs: Record<string, u
     StarterKit.configure({ document: false, heading: { levels: [2, 3] }, link: { openOnClick: false, protocols: ['https', 'http', 'mailto'] } }), LectureRoot,
     TextAlign.configure({ types: ['heading', 'paragraph'] }), TableKit.configure({ table: { resizable: false } }), TableCellBackground,
     TextStyle, Color, Highlight.configure({ multicolor: true }),
-    Callout, LectureImage, LectureVideo,
+    Callout, LectureImage, LectureVideo, LectureUploadedVideo,
     Mathematics.configure({ katexOptions: { throwOnError: false, trust: false, strict: 'ignore' },
       blockOptions: { onClick: (node, pos) => onMathClick?.(node, pos, false) },
       inlineOptions: { onClick: (node, pos) => onMathClick?.(node, pos, true) } }),
@@ -54,6 +55,8 @@ export function LectureDocumentEditor({ blocks, disabled, onChange, onUpload, on
   const indexRef = useRef(menuIndex); indexRef.current = menuIndex
   const [dialog, setDialog] = useState<Dialog | null>(null)
   const [dialogError, setDialogError] = useState('')
+  const [videoProgress, setVideoProgress] = useState<number | null>(null)
+  const videoUpload = useRef<AbortController | null>(null)
   const [outlineOpen, setOutlineOpen] = useState(false)
   const [reorder, setReorder] = useState(false)
   const [importOpen, setImportOpen] = useState(false)
@@ -122,10 +125,13 @@ export function LectureDocumentEditor({ blocks, disabled, onChange, onUpload, on
   }, [Boolean(menu)])
   useEffect(() => {
     if (!dialog) return
-    const close = (event: KeyboardEvent) => { if (event.key === 'Escape') setDialog(null) }
+    const close = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') { videoUpload.current?.abort(); setDialog(null) }
+    }
     document.addEventListener('keydown', close)
     return () => document.removeEventListener('keydown', close)
   }, [dialog])
+  useEffect(() => () => videoUpload.current?.abort(), [])
 
   const state = useEditorState({ editor, selector: ({ editor: instance }) => {
     const headings: { pos: number; title: string; level: number }[] = []
@@ -209,8 +215,47 @@ export function LectureDocumentEditor({ blocks, disabled, onChange, onUpload, on
       hoverPos.current = target
     }
   }
+  const closeDialog = () => {
+    videoUpload.current?.abort()
+    setDialog(null)
+  }
+
+  const uploadVideoFile = async (file: File) => {
+    if (disabled || !editor.isEditable || videoUpload.current) return
+    if (!/\.(mp4|webm)$/i.test(file.name) || file.size < 12) {
+      setDialogError(t('Выберите видео MP4 или WebM'))
+      return
+    }
+    if (file.size > MAX_VIDEO_BYTES) {
+      setDialogError(t('Размер видео не должен превышать 1 ГБ.'))
+      return
+    }
+    const controller = new AbortController()
+    videoUpload.current = controller
+    setDialogError('')
+    setVideoProgress(0)
+    onUpload(1)
+    try {
+      const video = await uploadLectureVideo(file, controller.signal, setVideoProgress)
+      if (controller.signal.aborted || editor.isDestroyed) return
+      const { $from, from } = editor.state.selection
+      const position = $from.depth ? $from.after(1) : from
+      const inserted = editor.chain().focus().insertContentAt(position, {
+        type: 'lectureUploadedVideo', attrs: { media: video.id, title: video.name },
+      }).run()
+      if (inserted) setDialog(null)
+      else setDialogError(t('Не удалось вставить видео в лекцию.'))
+    } catch (error) {
+      if (!controller.signal.aborted) setDialogError(t(error instanceof ApiError ? error.message : 'Не удалось загрузить видео.'))
+    } finally {
+      videoUpload.current = null
+      if (!editor.isDestroyed) setVideoProgress(null)
+      onUpload(-1)
+    }
+  }
+
   const submitDialog = () => {
-    if (!dialog || disabled) return
+    if (!dialog || disabled || videoUpload.current) return
     const value = dialog.value.trim()
     if (dialog.kind === 'video') {
       if (!videoSource(value)) { setDialogError(t('Укажите HTTPS-ссылку на YouTube, RuTube или MP4')); return }
@@ -274,12 +319,24 @@ export function LectureDocumentEditor({ blocks, disabled, onChange, onUpload, on
       <div>{visible.map(([action, label], index) => <button type="button" role="menuitem" key={action} className={index === menuIndex ? 'active' : ''} onMouseDown={event => event.preventDefault()} onClick={() => run(action)}>{t(label)}</button>)}{!visible.length && <p>{t('Ничего не найдено')}</p>}</div>
     </div>}
     <input ref={fileRef} hidden type="file" accept="image/png,image/jpeg,image/webp" onChange={event => { const file = event.target.files?.[0]; if (file) uploadRef.current(file, editor); event.currentTarget.value = '' }}/>
-    {dialog && <div className="lecture-dialog-backdrop" onMouseDown={event => { if (event.target === event.currentTarget) setDialog(null) }}><form className="lecture-dialog" role="dialog" aria-modal="true" aria-label={t(dialog.kind === 'video' ? 'Видео' : dialog.kind === 'math' ? 'Формула LaTeX' : 'Ссылка')} onSubmit={event => { event.preventDefault(); submitDialog() }} onKeyDown={event => { if (event.key === 'Tab') { const elements = Array.from(event.currentTarget.querySelectorAll<HTMLElement>('button,input,textarea')); const first = elements[0], last = elements[elements.length - 1]; if (event.shiftKey && document.activeElement === first) { event.preventDefault(); last?.focus() } else if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first?.focus() } } }}>
-      <div><h2>{t(dialog.kind === 'video' ? 'Видео' : dialog.kind === 'math' ? 'Формула LaTeX' : 'Ссылка')}</h2><button type="button" aria-label={t('Закрыть')} onClick={() => setDialog(null)}><X size={18}/></button></div>
-      <label>{t(dialog.kind === 'math' ? 'LaTeX' : 'Адрес ссылки')}<input autoFocus value={dialog.value} onChange={event => { setDialog({ ...dialog, value: event.target.value }); setDialogError('') }} placeholder={dialog.kind === 'math' ? 'E = mc^2' : 'https://'}/></label>
+    {dialog && <div className="lecture-dialog-backdrop" onMouseDown={event => { if (event.target === event.currentTarget && videoProgress === null) closeDialog() }}><form className="lecture-dialog" role="dialog" aria-modal="true" aria-label={t(dialog.kind === 'video' ? 'Видео' : dialog.kind === 'math' ? 'Формула LaTeX' : 'Ссылка')} onSubmit={event => { event.preventDefault(); submitDialog() }} onKeyDown={event => { if (event.key === 'Tab') { const elements = Array.from(event.currentTarget.querySelectorAll<HTMLElement>('button:enabled,input:enabled,textarea:enabled')); const first = elements[0], last = elements[elements.length - 1]; if (event.shiftKey && document.activeElement === first) { event.preventDefault(); last?.focus() } else if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first?.focus() } } }}>
+      <div><h2>{t(dialog.kind === 'video' ? 'Видео' : dialog.kind === 'math' ? 'Формула LaTeX' : 'Ссылка')}</h2><button type="button" aria-label={t('Закрыть')} onClick={closeDialog}><X size={18}/></button></div>
+      {dialog.kind === 'video' && <section className="lecture-video-upload">
+        <label>{t('Загрузить видео')}<input autoFocus type="file" accept=".mp4,.webm,video/mp4,video/webm" disabled={disabled || videoProgress !== null} onChange={event => {
+          const file = event.currentTarget.files?.[0]
+          event.currentTarget.value = ''
+          if (file) void uploadVideoFile(file)
+        }}/></label>
+        <p>{t('MP4 или WebM до 1 ГБ. Для лучшей совместимости используйте MP4 (H.264 / AAC).')}</p>
+        {videoProgress !== null && <div className="lecture-video-progress">
+          <progress aria-label={t('Загрузка видео')} value={videoProgress || undefined} max={100}/>
+          {videoProgress > 0 && <span>{videoProgress}%</span>}
+        </div>}
+      </section>}
+      <label>{t(dialog.kind === 'math' ? 'LaTeX' : 'Адрес ссылки')}<input autoFocus={dialog.kind !== 'video'} disabled={videoProgress !== null} value={dialog.value} onChange={event => { setDialog({ ...dialog, value: event.target.value }); setDialogError('') }} placeholder={dialog.kind === 'math' ? 'E = mc^2' : 'https://'}/></label>
       {dialog.kind === 'video' && <p>{t('YouTube, RuTube или прямая ссылка на MP4')}</p>}
       {dialogError && <p role="alert">{dialogError}</p>}
-      <footer><button type="button" onClick={() => setDialog(null)}>{t('Отмена')}</button><button type="submit" disabled={disabled}>{t('Применить')}</button></footer>
+      <footer><button type="button" onClick={closeDialog}>{t(videoProgress === null ? 'Отмена' : 'Отменить загрузку')}</button><button type="submit" disabled={disabled || videoProgress !== null}>{t('Применить')}</button></footer>
     </form></div>}
   </div>
 }

@@ -7,6 +7,7 @@ import { api, apiAll, type Block, type Course, type CourseProgress, type CourseL
 import { Button, ErrorState, Input, Loading, Notice, Select } from './components/ui'
 import { LearningLayout, type CourseSection } from './layouts/LearningLayout'
 import { RichLessonContent } from './components/RichLessonContent'
+import { UploadedLectureVideo } from './lecture/LectureVideoPlayer'
 import { LessonAttachments } from './components/LessonAttachments'
 import { LectureProgress } from './LectureProgress'
 import { useI18n } from './i18n'
@@ -107,6 +108,7 @@ export function LearningItemPage({ user }: { user?: User } = {}) {
   return <LearningLayout tutor={item.data && item.data.type !== 'TEST' ? <TutorPanel key={`item-${id}`} contextType="item" contextId={id} lessonTitle={item.data.title} materialType={item.data.type === 'PRACTICE' ? 'practice' : 'lecture'}/> : undefined} workspace={workspace} assessment={assessment} hideNext={item.data?.type === 'TEST'} user={user} courseSlug={item.data?.course_short_id} courseTitle={item.data?.course_title} moduleTitle={item.data?.module_title} sections={sections} lessonId={id} lessonTitle={item.data?.title || t('Материал')} totalLessons={entries.length || undefined} next={index >= 0 ? entries[index + 1] : undefined} courseProgress={progress.data?.percent} itemProgress={progress.data?.items}>
     {item.data?.type === 'LECTURE' && <div className="lesson-heading"><span className="eyebrow">{kind}</span><h1>{item.data?.title}</h1><p>{item.data?.description}</p></div>}
     {item.data?.type === 'LECTURE' && <LectureProgress key={id} itemId={id} courseId={item.data.course_short_id ?? ''} savedPercent={progress.data?.items[id]?.progress_percent ?? 0}><article className="article lesson-article">{blocks.data?.map((block, index) => {
+      if (block.type === 'VIDEO') return <UploadedLectureVideo key={block.id} media={block.media} title={block.content}/>
       const content = index === 0 ? withoutRepeatedLectureTitle(block.content, item.data?.title ?? '') : block.content
       return block.type === 'TEXT' ? <div key={block.id} className="markdown" style={{ textAlign: block.config?.align === 'center' || block.config?.align === 'right' ? block.config.align : 'left' }}>{isTiptapContent(content) ? <RichLessonContent value={content}/> : <ReactMarkdown skipHtml>{content}</ReactMarkdown>}</div> : <figure key={block.id}><img className={block.config?.width === 'reading' ? 'lesson-image-reading' : ''} src={block.media_url || ''} alt={String(block.config?.alt || block.content || 'Изображение лекции')}/>{block.content && <figcaption>{block.content}</figcaption>}</figure>
     })}<LessonAttachments attachments={attachments.data ?? []}/></article></LectureProgress>}
