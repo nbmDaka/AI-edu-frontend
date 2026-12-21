@@ -2,11 +2,14 @@ import * as THREE from 'three'
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js'
 import { MeshoptDecoder } from 'three/addons/libs/meshopt_decoder.module.js'
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js'
-import { configureTeacherCards } from './teacher-materials'
+import { configureTeacherMaterial, portraitPixelRatio } from './teacher-materials'
+import { bindPortraitRig } from './teacher-rig'
+import { smoothChannel, TeacherMotion, type SpeechCue, type TeacherBehavior } from './teacher-motion'
 
-type FaceMesh = THREE.Mesh & {
-  morphTargetDictionary: Record<string, number>
-  morphTargetInfluences: number[]
+type FaceSample = {
+  weights: Record<string, number>
+  behavior: TeacherBehavior
+  speech?: SpeechCue
 }
 
 const canonical = (name: string) => name.toLowerCase().replace(/[^a-z]/g, '')
@@ -18,7 +21,15 @@ export class TeacherScene {
   private readonly observer: ResizeObserver
   private readonly abort = new AbortController()
   private readonly targets = new Map<string, number>()
-  private readonly meshes: FaceMesh[] = []
+  private readonly channels: { name: string; key: string; index: number; values: number[] }[] = []
+  private meshCount = 0
+  private readonly motion = new TeacherMotion()
+  private readonly reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)')
+  private readonly pivot = new THREE.Group()
+  private poseHead?: ReturnType<typeof bindPortraitRig>
+  private readonly portraitLights = new THREE.Group()
+  private pivotHeight = 0
+  private trackedGaze = false
   private readonly lookAt = new THREE.Vector3(0, 1.56, 0)
   private readonly front = new THREE.Vector3(0, 0, 1)
   private environment: THREE.WebGLRenderTarget
@@ -26,14 +37,12 @@ export class TeacherScene {
   private disposed = false
   private frame = 0
   private previous = 0
-  private elapsed = 0
-  private nextBlink = 4.2
-  private blinkStarted = -10
+  private poseAge = 0
   private blinkEnabled = true
 
-  constructor(private readonly host: HTMLElement, private readonly onError: (error: Error) => void) {
+  constructor(private readonly host: HTMLElement, private readonly onError: (error: Error) => void,
+    private readonly sample?: () => FaceSample | null) {
     this.renderer = new THREE.WebGLRenderer({ antialias: true, alpha: false, powerPreference: 'low-power' })
-    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2))
     this.renderer.outputColorSpace = THREE.SRGBColorSpace
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping
     this.renderer.toneMappingExposure = 1
@@ -46,16 +55,18 @@ export class TeacherScene {
     const generator = new THREE.PMREMGenerator(this.renderer)
     this.environment = generator.fromScene(room, 0.04)
     this.scene.environment = this.environment.texture
-    this.scene.environmentIntensity = 0.65
+    this.scene.environmentIntensity = .58
     room.dispose()
     generator.dispose()
-    this.scene.add(new THREE.HemisphereLight(0xffffff, 0x777c86, 1.4))
-    const key = new THREE.DirectionalLight(0xfff5e9, 2.8)
-    key.position.set(-1, 2.3, 2)
-    this.scene.add(key)
-    const fill = new THREE.DirectionalLight(0xdceaff, 1)
-    fill.position.set(1, 1.8, 1)
-    this.scene.add(fill)
+    this.scene.add(new THREE.HemisphereLight(0xfffdfb, 0x8993a1, 1.1))
+    const key = new THREE.DirectionalLight(0xfff6ed, 2.45)
+    key.position.set(-1.6, 1.6, 2.3)
+    const fill = new THREE.DirectionalLight(0xe2eeff, .95)
+    fill.position.set(1.4, .55, 1.8)
+    const rim = new THREE.DirectionalLight(0xf4f8ff, .78)
+    rim.position.set(1.4, 1.9, -2)
+    this.portraitLights.add(key, fill, rim)
+    this.scene.add(this.portraitLights)
     this.observer = new ResizeObserver(() => this.resize())
     this.observer.observe(host)
     this.resize()
@@ -74,7 +85,6 @@ export class TeacherScene {
     const gltf = await loader.parseAsync(bytes, new URL('.', url).href)
     if (this.disposed) { this.disposeModel(gltf.scene); return }
     this.model = gltf.scene
-    this.scene.add(gltf.scene)
     const faceBounds = new THREE.Box3()
     gltf.scene.updateMatrixWorld(true)
     let nose: THREE.Object3D | undefined
@@ -82,32 +92,18 @@ export class TeacherScene {
       if (!nose && /facial_c_nose(?:tip|bridge|root)?(?:_\d+)?$/i.test(object.name)) nose = object
       if (!(object instanceof THREE.Mesh)) return
       if (/facemesh/i.test(object.name)) faceBounds.union(new THREE.Box3().setFromObject(object, true))
-      if (object.morphTargetDictionary && object.morphTargetInfluences) this.meshes.push(object as FaceMesh)
+      if (object.morphTargetDictionary && object.morphTargetInfluences) {
+        this.meshCount++
+        for (const [name, index] of Object.entries(object.morphTargetDictionary)) {
+          this.channels.push({ name, key: canonical(name), index, values: object.morphTargetInfluences })
+        }
+      }
       const materials = Array.isArray(object.material) ? object.material : [object.material]
       for (const material of materials) {
-        if (material instanceof THREE.MeshStandardMaterial && /DefaultGarment.*Shirt/.test(material.name)) {
-          material.color.set('#465983')
-        }
-        if (material instanceof THREE.MeshStandardMaterial && /^MI_Eye[LR]_Baked/.test(material.name)) {
-          material.envMapIntensity = 0.25
-          material.roughness = 0.2
-          // MetaHuman's procedural pupil is absent from the exported base-color texture.
-          material.onBeforeCompile = shader => {
-            shader.fragmentShader = shader.fragmentShader.replace('#include <map_fragment>', `
-              #include <map_fragment>
-              #ifdef USE_MAP
-                float pupil = smoothstep(0.055, 0.060, length(vMapUv - vec2(0.5)));
-                diffuseColor.rgb = mix(vec3(0.003), diffuseColor.rgb, pupil);
-              #endif
-            `)
-          }
-          material.customProgramCacheKey = () => 'eduai-metahuman-eye-pupil-v1'
-          material.needsUpdate = true
-        }
-        if (material instanceof THREE.MeshStandardMaterial) configureTeacherCards(material)
+        if (material instanceof THREE.MeshStandardMaterial) configureTeacherMaterial(material)
       }
     })
-    if (!this.meshes.some(mesh => Object.keys(mesh.morphTargetDictionary).some(name => canonical(name) === 'jawopen'))) {
+    if (!this.channels.some(channel => channel.key === 'jawopen')) {
       throw new Error('В модели отсутствует лицевая анимация.')
     }
     if (faceBounds.isEmpty()) throw new Error('Не удалось определить положение головы.')
@@ -118,6 +114,17 @@ export class TeacherScene {
       direction.y = 0
       if (direction.length() > 0.015) this.front.copy(direction.normalize())
     }
+    this.portraitLights.rotation.y = Math.atan2(this.front.x, this.front.z)
+    if (gltf.parser.json.asset.extras?.variant === 'AI Edu Mentor 01') {
+      this.poseHead = bindPortraitRig(gltf.scene)
+    }
+    this.pivot.position.copy(this.lookAt)
+    this.pivot.position.y -= .105
+    this.pivotHeight = this.pivot.position.y
+    gltf.scene.position.sub(this.pivot.position)
+    this.pivot.add(gltf.scene)
+    this.scene.add(this.pivot)
+    this.pivot.updateMatrixWorld(true)
     this.resize()
     await this.renderer.compileAsync(this.scene, this.camera)
     if (this.disposed) return
@@ -126,19 +133,23 @@ export class TeacherScene {
 
   setFace(weights: Record<string, number>): void {
     this.targets.clear()
+    this.trackedGaze = false
     for (const [name, weight] of Object.entries(weights)) {
-      if (Number.isFinite(weight)) this.targets.set(canonical(name), THREE.MathUtils.clamp(weight, 0, 1))
+      if (!Number.isFinite(weight)) continue
+      const key = canonical(name)
+      if (key.startsWith('eyelook') && weight > .001) this.trackedGaze = true
+      this.targets.set(key, THREE.MathUtils.clamp(weight, 0, 1))
     }
   }
 
   setBlink(enabled: boolean): void { this.blinkEnabled = enabled }
-  reset(): void { this.targets.clear() }
+  reset(): void { this.setFace({}); this.poseAge = 0 }
 
   inspect() {
     return {
       loaded: !!this.model,
-      morphNames: [...new Set(this.meshes.flatMap(mesh => Object.keys(mesh.morphTargetDictionary)))],
-      meshes: this.meshes.length,
+      morphNames: [...new Set(this.channels.map(channel => channel.name))],
+      meshes: this.meshCount,
       lookAt: this.lookAt.toArray(),
       front: this.front.toArray(),
       drawCalls: this.renderer.info.render.calls,
@@ -150,24 +161,27 @@ export class TeacherScene {
 
   private readonly render = (time: number) => {
     if (this.disposed) return
+    // Poll audio every frame. Only throttle drawing a waiting portrait, never
+    // the playback scheduler or the first frame of an incoming response.
+    const sample = this.sample?.()
+    const waiting = sample && sample.behavior !== 'speaking' && !this.targets.size
+    if (waiting && this.previous && time - this.previous < 1000 / 30 - .5) {
+      this.frame = requestAnimationFrame(this.render)
+      return
+    }
     const delta = this.previous ? Math.min((time - this.previous) / 1000, 0.1) : 1 / 60
     this.previous = time
-    this.elapsed += delta
-    if (this.elapsed >= this.nextBlink) {
-      this.blinkStarted = this.elapsed
-      this.nextBlink = this.elapsed + 3.6 + Math.random() * 2.4
-    }
-    const phase = (this.elapsed - this.blinkStarted) / 0.18
-    const blink = this.blinkEnabled && phase >= 0 && phase <= 1 ? Math.sin(phase * Math.PI) ** 2 : 0
-    for (const mesh of this.meshes) {
-      for (const [name, index] of Object.entries(mesh.morphTargetDictionary)) {
-        const key = canonical(name)
-        let target = this.targets.get(key) ?? 0
-        if (key === 'eyeblinkleft' || key === 'eyeblinkright') target = Math.max(target, blink)
-        const current = mesh.morphTargetInfluences[index]
-        const tau = key.startsWith('eyeblink') ? 0.012 : target > current ? 0.035 : 0.08
-        mesh.morphTargetInfluences[index] = current + (target - current) * (1 - Math.exp(-delta / tau))
-      }
+    if (sample) this.setFace(sample.weights)
+    this.poseAge = this.targets.size ? this.poseAge + delta : 0
+    const manual = !sample && this.targets.size > 0
+    this.motion.update(delta, sample?.behavior ?? 'idle', manual || this.reducedMotion.matches, this.blinkEnabled, sample?.speech)
+    const { pitch, yaw, roll } = this.motion
+    if (this.poseHead) this.poseHead(pitch, yaw, roll)
+    else this.pivot.rotation.set(pitch, yaw, roll)
+    this.pivot.position.y = this.pivotHeight + this.motion.breath
+    for (const { key, index, values } of this.channels) {
+      const target = this.motion.target(key, this.targets.get(key) ?? 0, this.trackedGaze)
+      values[index] = smoothChannel(key, values[index], target, delta, this.poseAge)
     }
     this.renderer.render(this.scene, this.camera)
     this.frame = requestAnimationFrame(this.render)
@@ -177,7 +191,8 @@ export class TeacherScene {
     if (this.disposed) return
     const width = Math.max(this.host.clientWidth, 1)
     const height = Math.max(this.host.clientHeight, 1)
-    this.renderer.setSize(width, height, false)
+    this.previous = 0
+    this.renderer.setDrawingBufferSize(width, height, portraitPixelRatio(width, height, window.devicePixelRatio || 1, !!this.poseHead))
     this.camera.aspect = width / height
     const span = Math.max(0.40, 0.48 / this.camera.aspect)
     const distance = span / (2 * Math.tan(THREE.MathUtils.degToRad(this.camera.fov / 2)))
