@@ -64,8 +64,10 @@ function TutorConversation({ storageKey, contextType, contextId, lessonTitle, ma
     onQuestion: text => { void submit(text, true) }, onError: setError })
   useEffect(() => { if (!avatarEnabled) live.stop() }, [avatarEnabled])
   useEffect(() => {
-    avatar.behavior(avatar.active ? 'idle' : busy || live.transcribing ? 'thinking' : live.enabled ? 'listening' : 'idle')
-  }, [busy, live.transcribing, live.enabled, avatar.active])
+    const thinking = busy || live.transcribing || voice.transcribing
+    const listening = live.hearing || voice.recording
+    avatar.behavior(avatar.active ? 'idle' : thinking ? 'thinking' : listening ? 'listening' : 'idle')
+  }, [busy, live.transcribing, live.hearing, voice.transcribing, voice.recording, avatar.active, teacherAvatar.available])
 
   useEffect(() => {
     try { if (storageKey) sessionStorage.setItem(storageKey, JSON.stringify(conversation)) } catch { /* Continue without persistence. */ }
@@ -105,6 +107,7 @@ function TutorConversation({ storageKey, contextType, contextId, lessonTitle, ma
         if (event === 'avatar' && streamingAvatar) avatar.accept(data as AvatarPacket)
         if (event === 'chunk' && data.text) {
           answerText += data.text
+          if (streamingAvatar && teacherAvatar.available) teacherAvatar.receiveAnswer(answerText)
           setConversation(prev => {
             const answer = prev.messages.find(m => m.id === answerId)
             return { ...prev, messages: answer ? prev.messages.map(m => m.id === answerId ? { ...m, content: m.content + data.text } : m)
@@ -146,6 +149,7 @@ function TutorConversation({ storageKey, contextType, contextId, lessonTitle, ma
     abortRef.current = controller
     voice.stopSpeech(); avatar.stop(); avatar.unlock(); voice.unlockAudio()
     avatar.prepareResponse(message.content)
+    if (teacherAvatar.available) teacherAvatar.receiveAnswer(message.content)
     busyRef.current = true
     setAvatarMessageId(message.id); setBusy(true); setError('')
     const timeout = setTimeout(() => controller.abort('timeout'), 180000)

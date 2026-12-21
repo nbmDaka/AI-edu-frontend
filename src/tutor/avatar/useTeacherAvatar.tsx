@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import { Square } from 'lucide-react'
 import type { AvatarPacket } from '../KevinAvatar'
 import type { TeacherScene } from './TeacherScene'
+import { responseCue, type TeacherBehavior, type TeacherCue } from './teacher-motion'
 import { StreamPlayback } from './stream-playback.mjs'
 
 type Configuration = { enabled: boolean; model_url?: string; expires_at?: number }
@@ -16,6 +17,8 @@ export function useTeacherAvatar(authorized: boolean, onError: (message: string)
   const context = useRef<AudioContext | null>(null)
   const player = useRef<StreamPlayback | null>(null)
   const activeRef = useRef(false)
+  const behavior = useRef<Exclude<TeacherBehavior, 'speaking'>>('idle')
+  const cue = useRef<TeacherCue>('neutral')
   const handlers = useRef({ onError, onStop })
   handlers.current = { onError, onStop }
   const available = !!config?.enabled && !!config.model_url
@@ -43,7 +46,6 @@ export function useTeacherAvatar(authorized: boolean, onError: (message: string)
   useEffect(() => {
     if (!available || !host.current) return
     let disposed = false
-    let animation = 0
     let instance: TeacherScene | null = null
     const failure = () => {
       if (disposed) return
@@ -56,23 +58,21 @@ export function useTeacherAvatar(authorized: boolean, onError: (message: string)
     }
     void import('./TeacherScene').then(async ({ TeacherScene }) => {
       if (disposed || !host.current) return
-      instance = new TeacherScene(host.current, failure)
+      instance = new TeacherScene(host.current, failure, () => {
+        const state = player.current!.tick()
+        if (state.active !== activeRef.current) { activeRef.current = state.active; setActive(state.active) }
+        if (!state.active) return { weights: state.weights, behavior: behavior.current }
+        return { weights: state.weights, behavior: 'speaking',
+          speech: { cue: cue.current, time: state.time, duration: state.duration } }
+      })
       scene.current = instance
       await instance.load(config!.model_url!)
       if (disposed) return
       setReady(true)
-      const tick = () => {
-        if (disposed || !scene.current) return
-        const state = player.current!.tick()
-        instance!.setFace(state.weights)
-        if (state.active !== activeRef.current) { activeRef.current = state.active; setActive(state.active) }
-        animation = requestAnimationFrame(tick)
-      }
-      animation = requestAnimationFrame(tick)
     }).catch(failure)
     return () => {
       disposed = true
-      cancelAnimationFrame(animation)
+      activeRef.current = false
       player.current?.reset()
       instance?.dispose()
       scene.current = null
@@ -87,6 +87,7 @@ export function useTeacherAvatar(authorized: boolean, onError: (message: string)
 
   const stop = () => {
     player.current?.reset(); scene.current?.reset()
+    cue.current = 'neutral'
     activeRef.current = false; setActive(false)
   }
   return {
@@ -96,8 +97,11 @@ export function useTeacherAvatar(authorized: boolean, onError: (message: string)
       context.current ??= new AudioContext()
       void context.current.resume().catch(() => handlers.current.onError('Разрешите воспроизведение звука в браузере.'))
     },
-    prepareResponse: (_question: string) => {},
-    behavior: (_state: 'idle' | 'listening' | 'thinking') => {},
+    prepareResponse: () => { behavior.current = 'thinking'; cue.current = 'neutral' },
+    receiveAnswer: (text: string) => {
+      if (cue.current === 'neutral' && !activeRef.current) cue.current = responseCue(text)
+    },
+    behavior: (state: Exclude<TeacherBehavior, 'speaking'>) => { behavior.current = state },
     accept: (packet: AvatarPacket) => {
       try {
         if (packet.kind === 'start' && packet.engine !== 'nvidia-audio2face-sdk-mark-2.3') throw new Error('Unexpected animation engine')
