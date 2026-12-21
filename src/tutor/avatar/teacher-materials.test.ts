@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import * as THREE from 'three'
-import { configureTeacherCards, configureTeacherMaterial, portraitPixelRatio } from './teacher-materials'
+import { configureTeacherCards, configureTeacherMaterial, portraitPixelRatio, softenMentorHair } from './teacher-materials'
 
 describe('portrait materials', () => {
   it('improves low-DPI detail only for small portraits and caps additional pixels', () => {
@@ -40,6 +40,29 @@ describe('portrait materials', () => {
 })
 
 describe('teacher hair-card materials', () => {
+  it('blends only the mentor strand edges and reuses the geometry and texture', () => {
+    const model = new THREE.Group()
+    const core = new THREE.MeshStandardMaterial({ name: 'Hair_S_Casual_CardMat', map: new THREE.Texture() })
+    const hair = new THREE.Mesh(new THREE.BufferGeometry(), core)
+    hair.name = 'Hair_S_Casual_CardsMesh_Group0_LOD0'
+    model.add(hair)
+    configureTeacherMaterial(core)
+    softenMentorHair(model)
+    expect(hair.children).toHaveLength(0)
+    core.userData.eduPortrait = 'mentor-v1'
+    configureTeacherMaterial(core)
+    softenMentorHair(model)
+    expect(hair.children).toHaveLength(1)
+    const edge = hair.children[0] as THREE.Mesh<THREE.BufferGeometry, THREE.MeshStandardMaterial>
+    expect(edge.geometry).toBe(hair.geometry)
+    expect(edge.material.map).toBe(core.map)
+    expect(edge.material.alphaTest).toBeLessThan(core.alphaTest)
+    expect(edge.material.transparent).toBe(true)
+    expect(edge.material.forceSinglePass).toBe(true)
+    expect(edge.material.depthWrite).toBe(false)
+    expect(core.depthWrite).toBe(true)
+    expect(core.transparent).toBe(false)
+  })
   it.each(['Eyebrows_M_Natural_CardsMesh_Group0_LOD0_CardMat', 'SKM_Teacher_FaceMesh.001_LashMat', 'MI_Eyelashes'])('uses soft strand coverage for %s', name => {
     const material = new THREE.MeshStandardMaterial({ name })
     configureTeacherCards(material)

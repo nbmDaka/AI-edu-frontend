@@ -55,6 +55,58 @@ describe('teacher articulation', () => {
 })
 
 describe('teacher attention', () => {
+  it('acknowledges a sustained question only once', () => {
+    const m = new TeacherMotion()
+    step(m, 'listening', 30)
+    expect(m.pitch).toBe(0)
+    step(m, 'listening', 25)
+    expect(m.pitch).toBeGreaterThan(.015)
+    step(m, 'listening', 60)
+    expect(m.pitch).toBeLessThan(.001)
+    step(m, 'listening', 120)
+    expect(m.pitch).toBeLessThan(.001)
+  })
+
+  it('looks toward the lecture before turning the head, then returns to the viewer', () => {
+    const m = new TeacherMotion()
+    step(m, 'thinking', 6)
+    expect(m.target('eyelookinleft', 0, false)).toBe(0)
+    step(m, 'thinking', 8)
+    const initialYaw = m.yaw
+    expect(m.target('eyelookinleft', 0, false)).toBeCloseTo(.13)
+    step(m, 'thinking', 20)
+    expect(m.yaw).toBeLessThan(initialYaw)
+    expect(m.yaw).toBeLessThan(-.02)
+    step(m, 'thinking', 58)
+    expect(m.target('eyelookinleft', 0, false)).toBe(0)
+    expect(Math.abs(m.yaw)).toBeLessThan(.006)
+  })
+
+  it.each([30, 60, 120])('does not add idle blinks between tracked blinks at %i fps', fps => {
+    const m = new TeacherMotion()
+    for (let i = 0; i < 11 * fps; i++) {
+      const raw = [1.56, 4.56, 7.76].some(t => Math.abs(t - i / fps) < .06) ? .97 : 0
+      m.update(1 / fps, 'speaking', false, true, undefined, raw)
+      expect(m.target('eyeblinkleft', raw, false)).toBe(raw || .035)
+      expect(m.target('eyeblinkright', raw, false)).toBe(raw || .035)
+    }
+    let peak = 0
+    for (let i = 0; i < 2 * fps; i++) {
+      m.update(1 / fps, 'idle', false, true)
+      peak = Math.max(peak, m.target('eyeblinkleft', 0, false))
+    }
+    expect(peak).toBeGreaterThan(.9)
+  })
+
+  it('keeps attention on the speaker during a long question', () => {
+    const m = new TeacherMotion()
+    for (let i = 0; i < 540; i++) {
+      m.update(1 / 60, 'listening', false, true)
+      expect(m.target('eyelookdownright', 0, false)).toBe(0)
+      expect(m.target('eyelookoutleft', 0, false)).toBe(0)
+    }
+  })
+
   it('listens, glances briefly while thinking and returns to the viewer', () => {
     const m = new TeacherMotion()
     step(m, 'listening', 30)
@@ -94,6 +146,49 @@ describe('teacher attention', () => {
 })
 
 describe('teacher response cues', () => {
+  it.each([30, 60, 120])('accents a new phrase, not syllables or closely spaced pauses at %i fps', fps => {
+    const m = new TeacherMotion()
+    let peak = 0
+    for (let i = 0; i < 4 * fps; i++) {
+      const time = i / fps
+      const jaw = time < 1.6 || (time >= 2 && time < 2.8) || time >= 3.2 ? .26 : .03
+      m.update(1 / fps, 'speaking', false, true, { cue: 'neutral', time, duration: 5 }, 0, jaw)
+      const brow = m.target('browouterupright', 0, false)
+      if (time < 2 || time > 2.75) expect(brow).toBe(0)
+      peak = Math.max(peak, brow)
+      expect(m.target('jawopen', jaw, false)).toBe(jaw)
+      expect(m.target('mouthclose', .72, false)).toBe(.72)
+      expect(m.target('browinnerup', .35, false)).toBe(.35)
+    }
+    expect(peak).toBeCloseTo(.12)
+  })
+
+  it.each(['missing', 'seek', 'rewind', 'reduced', 'short', 'stalled'])('skips false accents: %s', scenario => {
+    const m = new TeacherMotion()
+    const sample = (time: number, jaw?: number) => m.update(.05, 'speaking', scenario === 'reduced', true,
+      { cue: 'neutral', time, duration: 8 }, 0, jaw)
+    for (let i = 0; i < 10; i++) {
+      const quiet = scenario === 'short' && i < 7 ? .2 : 0
+      sample(scenario === 'stalled' ? 2 : 2 + i * .05, scenario === 'missing' ? undefined : quiet)
+    }
+    const start = scenario === 'seek' ? 4 : scenario === 'rewind' ? 1.7 : 2.5
+    for (let i = 0; i < 15; i++) {
+      sample(start + i * .05, .24)
+      expect(m.target('browouterupleft', 0, false)).toBe(0)
+    }
+  })
+
+  it('distinguishes a greeting from praise without replacing the mouth shapes', () => {
+    const m = new TeacherMotion()
+    m.update(.033, 'speaking', false, true, { time: .65, duration: 4, cue: 'greeting' })
+    const brow = m.target('browouterupleft', 0, false)
+    const squint = m.target('eyesquintright', 0, false)
+    m.update(.033, 'speaking', false, true, { time: .65, duration: 4, cue: 'praise' })
+    expect(m.target('browouterupleft', 0, false)).toBeLessThan(brow)
+    expect(m.target('eyesquintright', 0, false)).toBeGreaterThan(squint)
+    expect(m.target('mouthsmileleft', .03, false)).toBe(.03)
+  })
+
   it.each([
     ['Здравствуйте! Начнём.', 'greeting'],
     [' Верно! Продолжим.', 'praise'],

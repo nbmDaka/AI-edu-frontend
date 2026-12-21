@@ -2,7 +2,7 @@ import * as THREE from 'three'
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js'
 import { MeshoptDecoder } from 'three/addons/libs/meshopt_decoder.module.js'
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js'
-import { configureTeacherMaterial, portraitPixelRatio } from './teacher-materials'
+import { configureTeacherMaterial, portraitPixelRatio, softenMentorHair } from './teacher-materials'
 import { bindPortraitRig } from './teacher-rig'
 import { smoothChannel, TeacherMotion, type SpeechCue, type TeacherBehavior } from './teacher-motion'
 
@@ -27,7 +27,6 @@ export class TeacherScene {
   private readonly reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)')
   private readonly pivot = new THREE.Group()
   private poseHead?: ReturnType<typeof bindPortraitRig>
-  private readonly portraitLights = new THREE.Group()
   private pivotHeight = 0
   private trackedGaze = false
   private readonly lookAt = new THREE.Vector3(0, 1.56, 0)
@@ -55,21 +54,26 @@ export class TeacherScene {
     const generator = new THREE.PMREMGenerator(this.renderer)
     this.environment = generator.fromScene(room, 0.04)
     this.scene.environment = this.environment.texture
-    this.scene.environmentIntensity = .58
     room.dispose()
     generator.dispose()
-    this.scene.add(new THREE.HemisphereLight(0xfffdfb, 0x8993a1, 1.1))
-    const key = new THREE.DirectionalLight(0xfff6ed, 2.45)
-    key.position.set(-1.6, 1.6, 2.3)
-    const fill = new THREE.DirectionalLight(0xe2eeff, .95)
-    fill.position.set(1.4, .55, 1.8)
-    const rim = new THREE.DirectionalLight(0xf4f8ff, .78)
-    rim.position.set(1.4, 1.9, -2)
-    this.portraitLights.add(key, fill, rim)
-    this.scene.add(this.portraitLights)
     this.observer = new ResizeObserver(() => this.resize())
     this.observer.observe(host)
     this.resize()
+  }
+
+  private lightPortrait(mentor: boolean): void {
+    const lights = new THREE.Group()
+    this.scene.environmentIntensity = mentor ? .52 : .58
+    lights.add(new THREE.HemisphereLight(0xfffdfb, mentor ? 0xa1b1c4 : 0x8993a1, mentor ? 1 : 1.1))
+    const key = new THREE.DirectionalLight(mentor ? 0xfff8f1 : 0xfff6ed, mentor ? 2.7 : 2.45)
+    key.position.set(mentor ? -2.55 : -1.6, mentor ? 1.35 : 1.6, 2.3)
+    const fill = new THREE.DirectionalLight(0xe2eeff, mentor ? .81 : .95)
+    fill.position.set(1.4, .55, 1.8)
+    const rim = new THREE.DirectionalLight(0xf4f8ff, mentor ? 1.65 : .78)
+    rim.position.set(mentor ? 1.95 : 1.4, 1.9, -2)
+    lights.add(key, fill, rim)
+    lights.rotation.y = Math.atan2(this.front.x, this.front.z)
+    this.scene.add(lights)
   }
 
   async load(modelUrl: string): Promise<void> {
@@ -114,9 +118,11 @@ export class TeacherScene {
       direction.y = 0
       if (direction.length() > 0.015) this.front.copy(direction.normalize())
     }
-    this.portraitLights.rotation.y = Math.atan2(this.front.x, this.front.z)
-    if (gltf.parser.json.asset.extras?.variant === 'AI Edu Mentor 01') {
+    const mentor = gltf.parser.json.asset.extras?.variant === 'AI Edu Mentor 01'
+    this.lightPortrait(mentor)
+    if (mentor) {
       this.poseHead = bindPortraitRig(gltf.scene)
+      softenMentorHair(gltf.scene)
     }
     this.pivot.position.copy(this.lookAt)
     this.pivot.position.y -= .105
@@ -174,7 +180,9 @@ export class TeacherScene {
     if (sample) this.setFace(sample.weights)
     this.poseAge = this.targets.size ? this.poseAge + delta : 0
     const manual = !sample && this.targets.size > 0
-    this.motion.update(delta, sample?.behavior ?? 'idle', manual || this.reducedMotion.matches, this.blinkEnabled, sample?.speech)
+    const sourceBlink = Math.max(this.targets.get('eyeblinkleft') ?? 0, this.targets.get('eyeblinkright') ?? 0)
+    this.motion.update(delta, sample?.behavior ?? 'idle', manual || this.reducedMotion.matches,
+      this.blinkEnabled, sample?.speech, sourceBlink, this.targets.get('jawopen'))
     const { pitch, yaw, roll } = this.motion
     if (this.poseHead) this.poseHead(pitch, yaw, roll)
     else this.pivot.rotation.set(pitch, yaw, roll)
@@ -209,15 +217,17 @@ export class TeacherScene {
   }
 
   private disposeModel(model: THREE.Object3D): void {
+    const geometries = new Set<THREE.BufferGeometry>()
     const materials = new Set<THREE.Material>()
     const textures = new Set<THREE.Texture>()
     const skeletons = new Set<THREE.Skeleton>()
     model.traverse(object => {
       if (!(object instanceof THREE.Mesh)) return
-      object.geometry.dispose()
+      geometries.add(object.geometry)
       if (object instanceof THREE.SkinnedMesh) skeletons.add(object.skeleton)
       for (const material of Array.isArray(object.material) ? object.material : [object.material]) materials.add(material)
     })
+    for (const geometry of geometries) geometry.dispose()
     for (const material of materials) {
       for (const value of Object.values(material)) if (value instanceof THREE.Texture) textures.add(value)
       material.dispose()
