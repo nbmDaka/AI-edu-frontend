@@ -12,7 +12,7 @@ export function configureTeacherMaterial(material: THREE.MeshStandardMaterial): 
   if (/DefaultGarment.*Shirt/.test(material.name)) material.color.set('#465983')
   else if (/^MI_Teeth_Baked/.test(material.name)) material.color.set('#e8e6e3')
   else if (/^MI_Eye[LR]_Baked/.test(material.name)) {
-    material.envMapIntensity = .36
+    material.envMapIntensity = mentor ? .48 : .36
     material.roughness = .17
     // The exported base color lacks the MetaHuman pupil. Keep the iris texture
     // and let the scene lights provide moving highlights, not painted white dots.
@@ -60,6 +60,10 @@ export function configureTeacherMaterial(material: THREE.MeshStandardMaterial): 
             float hair = 1. - smoothstep(.054 - width, .066 + width, dist);
             float detail = 1. - smoothstep(.39, 1.25, length(fwidth(uv)));
             diffuseColor.rgb *= 1. - density * (.15 + detail * (hair * (1. + .88 * jitter.z) - .10));
+            // Soft contact shadow at the hairline, fixed to the forehead in rest space.
+            float hairline = mentorRest.y + .005 * mentorRest.x * mentorRest.x;
+            float roots = smoothstep(853., 886., hairline) * smoothstep(20., 54., mentorRest.z);
+            diffuseColor.rgb *= 1. - .21 * roots;
             diffuseColor.a = 1.;
           #endif
         `)
@@ -70,7 +74,7 @@ export function configureTeacherMaterial(material: THREE.MeshStandardMaterial): 
         reflectedLight.indirectDiffuse *= vec3(1.0) + vec3(0.16, 0.075, 0.04) * wrap;
       `)
     }
-    material.customProgramCacheKey = () => mentor ? 'eduai-mentor-stubble-v1' : 'eduai-teacher-skin-wrap-v1'
+    material.customProgramCacheKey = () => mentor ? 'eduai-mentor-skin-v2' : 'eduai-teacher-skin-wrap-v1'
     material.needsUpdate = true
   } else configureTeacherCards(material)
 }
@@ -97,4 +101,31 @@ export function configureTeacherCards(material: THREE.MeshStandardMaterial): voi
     material.customProgramCacheKey = () => 'eduai-teacher-brow-coverage-v1'
   }
   material.needsUpdate = true
+}
+
+// Opaque strands write depth first. Only their fine edges blend over the skin
+// and background, so unsorted cards can't show through the whole haircut.
+export function softenMentorHair(model: THREE.Object3D): void {
+  const hair = model.getObjectByName('Hair_S_Casual_CardsMesh_Group0_LOD0')
+  if (!(hair instanceof THREE.Mesh) || hair instanceof THREE.SkinnedMesh) return
+  const core = hair.material
+  if (!(core instanceof THREE.MeshStandardMaterial) || !core.map || core.userData.eduPortrait !== 'mentor-v1') return
+  core.alphaTest = .55
+  core.roughness = .71
+  core.envMapIntensity = .67
+  const edge = core.clone()
+  edge.name = 'MentorStrandEdges'
+  edge.transparent = true
+  edge.depthWrite = false
+  edge.alphaTest = .012
+  edge.forceSinglePass = true
+  edge.onBeforeCompile = shader => {
+    shader.fragmentShader = shader.fragmentShader.replace('#include <map_fragment>', `
+      #include <map_fragment>
+      if (diffuseColor.a >= ${core.alphaTest}) discard;
+      diffuseColor.a = smoothstep(.012, ${core.alphaTest}, diffuseColor.a);
+    `)
+  }
+  edge.customProgramCacheKey = () => 'eduai-mentor-hair-soft-v2'
+  hair.add(new THREE.Mesh(hair.geometry, edge))
 }
